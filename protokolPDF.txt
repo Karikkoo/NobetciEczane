@@ -1,0 +1,698 @@
+from typing import Any
+import pandas as pd
+from pandas import DataFrame
+from requests_ntlm import HttpNtlmAuth
+from shareplum import Site
+from shareplum.site import Version
+import datetime as dt
+import numpy as np
+import warnings
+from mailmerge import MailMerge
+from docx2pdf import convert
+import pythoncom
+import locale
+# from typing import Tuple, Union, Dict, Any, List
+# import pypandoc
+# import win32com
+# import pyodbc as pyodbc
+# import requests
+# import shareplum
+# import os
+# import sys
+# import time
+# from datetime import date
+# from pydocx import PyDocX
+
+#20250128 margin ler için eklendi
+from docx.shared import Cm
+
+from ProPdfPack.Hatalar import *
+
+
+def bu_zaman():
+    damga = dt.datetime.now().isoformat()
+    damga = damga.replace(":", "-")
+    damga = damga.replace(".", "-")
+    return damga
+
+
+def site_bilgilerini_al():
+    adres = '**'
+    user = '**'
+    password = '**'
+    return adres, user, password
+
+
+def sp_sitesi_getir():
+    bu_adres, bu_user, bu_password = site_bilgilerini_al()
+    sp_sitemiz = Site(bu_adres, auth=HttpNtlmAuth(bu_user, bu_password), version=Version.v2007)
+    # sp_sitemiz = Site(bu_adres, auth=HttpNtlmAuth(bu_user, bu_password))
+    # sp_sitemiz = Site(bu_adres, auth=HttpNtlmAuth(bu_user, bu_password), version=Version.v2016)
+    # print('>', sp_sitemiz, '<')
+    return sp_sitemiz
+
+
+def gereken_alanlar():
+    dc_ls_gereken_alanlar = {}
+
+    dc_ls_gereken_alanlar['Protokol Listesi'] = ['ID', 'Durum', 'Protokol', 'Başlangıç', 'Bitiş', 'Proje Adı',
+                                                 'Proje Yönetim Modeli', 'Proje Kodu', 'Bir Önceki Protokol',
+                                                 'Tavan Bütçe Belirleme Şekli', 'Tavan Bütçe Marjı',
+                                                 'Softtech Bütçesi', 'Banka Bütçesi',
+                                                 'Dış Firma Bütçesi', 'Toplam Bütçe',
+                                                 'Onay Tarihi', 'Başlangıç', 'Bitiş',
+                                                 'Etkileşimdeki Projeler', 'Etkileşimdeki Projeler - Etki Detayı']
+
+    dc_ls_gereken_alanlar['Projeler'] = ['Proje Kodu', 'Proje Adı', 'Proje Sahibi Bölüm (WT)',
+                                         'Ana Uygulama Kodu (WT)', 'Ana Uygulama Adı (WT)']
+
+    dc_ls_gereken_alanlar['KMB Talepleri'] = ['Talep Kodu', 'Talep Adı', 'Talep Sahibi Bölüm',
+                                              'Talepten Sorumlu Direktörlük', 'Proje Kodu',
+                                              'Ana Talep Proje Kodu (LWT)']
+
+    dc_ls_gereken_alanlar['Teslimatlar'] = ['Proje Kodu', 'Teslimat', 'Teslimat Adı', 'Aşaması',
+                                            'Pilot/Prod (BL)', 'Yay. Bitiş (BL)', 'Pilot/Prod (Güncel)',
+                                            'Yaygınlaşma Bitiş (Güncel)']
+
+    dc_ls_gereken_alanlar['Talep Planlanan Efor'] = ['Proje Kodu (WT)', 'Aşama Adı', 'Sorumlu', 'İlk Protokol',
+                                                     'Baseline', 'Güncel', 'Fark (Güncel-Baseline)',
+                                                     # 'Baseline (CN)', 'Güncel', 'Fark (Güncel-Baseline)',
+                                                     'FilterValue (CN)', 'Durumu']
+
+    #dc_ls_gereken_alanlar.rename(columns = {'Proje Kodu (WT)':'Proje Kodu'}, inplace = True)
+    
+    # -------------------------------------------------
+    # 1) Tablo‑içindeki sütun adını kontrol
+    # 2) Eğer mevcutsa, aynı konumda yeni adı koy
+    # -------------------------------------------------
+    tablo = 'Talep Planlanan Efor'
+    eski_ad = 'Proje Kodu (WT)'
+    yeni_ad = 'Proje Kodu'
+
+    # a) Listeyi al
+    sutun_listesi = dc_ls_gereken_alanlar.get(tablo, [])
+
+    # b) Eski adı bul ve yerine yeni adı koy
+    if eski_ad in sutun_listesi:
+        # İndeksi bul
+        idx = sutun_listesi.index(eski_ad)
+        # Değiştir
+        sutun_listesi[idx] = yeni_ad
+        # Güncellenmiş listeyi sözlüğe geri yaz
+        dc_ls_gereken_alanlar[tablo] = sutun_listesi
+    
+    dc_ls_gereken_alanlar['CR Listesi'] = ['Protokol', 'Değişiklik No', 'Değişiklik Adı', 'Değişiklik Tarihi',
+                                           'Değişiklik Maliyeti', 'Değ. Gerçekleştiği Aşama',
+                                           'Değişiklik Sebebi', 'Değişiklik Gerekçesi']
+    return dc_ls_gereken_alanlar
+
+
+def protokol_çöz(protokol: str) -> tuple:
+    suffix = '_şablon.docx'
+
+    try:
+        nokta = protokol.find('.')
+        prefix = protokol[nokta+1:nokta+3]
+
+    except:
+        raise ErrDesteklenmeyenProtokol(protokol + ' için şablonumuz yok')
+
+    if prefix not in ['AD', 'AK', 'AP', 'BA', 'BC', 'BD', 'BP', 'DP', 'KP', 'PP', 'SP', 'SD']:
+        raise ErrDesteklenmeyenProtokol(protokol + ' için şablonumuz yok')
+
+    şablon = prefix + suffix
+    print('Protokol            :', protokol)
+    print('Kullanılacak şablon :', şablon)
+    return prefix, şablon
+
+
+def sp_den_liste_başlıklarını_al(sp_sitesi) -> list:
+    list_collection = sp_sitesi.get_list_collection()
+    list_titles = []
+    for item in list_collection:
+        list_titles.append(item['Title'])
+    return list_titles
+
+
+def veri_guncelle(df_bu_veriyle, bu_sp_listesinde, toptan=True):
+    if len(df_bu_veriyle) == 0:
+        print("Güncelleyecek bir şey yok")
+        return ()
+    başla = dt.datetime.now()
+    print("Güncellemeye başlıyoruz :", başla)
+    sonuc = []
+    stil = ''
+    for kolon in df_bu_veriyle:
+        # if kolon != "ID" and :  bunu son çalıştırmadan sonra alttaki değiştirdim tekrar çalıştırmayacağım xMCA28
+        if (kolon != "ID") and (kolon != "Protokol"):
+            ls_kolonlar = ["ID", kolon]
+            df_for_update = df_bu_veriyle[ls_kolonlar]
+            sonuc.append(ls_kolonlar)
+            if toptan:
+                stil = "Toptan"
+                toptan_yaz = []
+                for _i, satir in df_for_update.iterrows():
+                    toptan_yaz.append(satir.to_dict())
+                #                 toptan_yaz
+                sonuc.append(bu_sp_listesinde.UpdateListItems(data=toptan_yaz, kind='Update'))
+            else:
+                stil = "Tek Tek"
+                for _i, satir in df_for_update.iterrows():
+                    tektek_yaz = [satir.to_dict()]
+                    #                     tektek_yaz
+                    sonuc.append(bu_sp_listesinde.UpdateListItems(data=tektek_yaz, kind='Update'))
+    bitir = dt.datetime.now()
+    print("Güncellemeyi bitirdik :", bitir)
+    print(stil, "güncelleme süresi: ", bitir - başla)
+    return sonuc
+
+
+def sp_den_liste_verilerini_al(sp_sitesi, istenen_listeler: list, istenen_alanlar: dict,
+                               show_me=True) -> dict[Any, DataFrame]:
+    list_titles = sp_den_liste_başlıklarını_al(sp_sitesi)
+    if show_me:
+        print(list_titles)
+    olmayan_listeler = []
+    for bu_liste in istenen_listeler:
+        if bu_liste not in list_titles:
+            olmayan_listeler.append(bu_liste)
+    if len(olmayan_listeler) > 0:
+        raise ErrOlmayanListeTalebi(str(sp_sitesi.site_url) + ' adresinde  alttaki liste(ler) bulunmuyor \n'
+                                    + str(olmayan_listeler))
+    # Yarıda kesileceksek hiç okumaya başlamayalım diye MCA04
+
+    dc_df_liste_verileri = {}
+    # başla = dt.datetime.now()
+    açıklama = 'veri alımı'
+    for bu_liste in istenen_listeler:
+        sp_listesi = sp_sitesi.List(bu_liste)
+        bu_alanlar = istenen_alanlar[bu_liste].copy()
+        başla = dt.datetime.now()
+        if show_me:
+            print(sp_listesi.list_name, açıklama, "başladı :", başla)
+        if not bu_alanlar:
+            dc_df_liste_verileri[bu_liste] = pd.DataFrame(sp_listesi.GetListItems())
+        else:
+            dc_df_liste_verileri[bu_liste] = pd.DataFrame(sp_listesi.GetListItems(fields=bu_alanlar))
+        if show_me:
+            bitir = dt.datetime.now()
+            print(f'{" ":>{len(sp_listesi.list_name)}}', açıklama, "  bitti :", bitir)
+            print(f'{" ":>{len(sp_listesi.list_name)}}', açıklama, " süresi :", bitir - başla)
+            print(f'{" ":>{len(sp_listesi.list_name) + 2}}', " veri büyüklüğü :", dc_df_liste_verileri[bu_liste].shape)
+    return dc_df_liste_verileri
+
+
+def veri_tertip(df_tertip):
+    df_dmy = df_tertip.copy()
+    # ls_float = ['Banka Bütçesi', 'Baseline (CN)', 'Değişiklik Maliyeti', 'Dış Firma Bütçesi', 'FilterValue (CN)',
+    ls_float = ['Banka Bütçesi', 'Baseline', 'Değişiklik Maliyeti', 'Dış Firma Bütçesi', 'FilterValue (CN)',
+                'Fark (Güncel-Baseline)', 'Güncel', 'Softtech Bütçesi', 'Toplam Bütçe', 'İlk Protokol']
+    for alan in df_dmy:
+        if alan in ls_float:
+            df_dmy[alan] = df_dmy[alan].apply(lambda x: float(str(x).partition(';#')[2])
+            if (str(x).find(';#') > -1) else x)
+            df_dmy[alan] = df_dmy[alan].apply(lambda x: 0 if (str(x) == 'nan') else x)
+        else:
+            df_dmy[alan] = df_dmy[alan].apply(lambda x: x.partition(';#')[2] if (str(x).find(';#') > -1) else x)
+            df_dmy[alan] = df_dmy[alan].apply(lambda x: '' if (str(x) == 'nan') else x)
+    return df_dmy
+
+
+def set_fillna_values_for_fields():
+    fillna_values_for_fields = {'Ana Talep Proje Kodu (LWT)': '',
+                                'Ana Uygulama Adı (WT)': '',
+                                'Ana Uygulama Kodu (WT)': '',
+                                'Aşama Adı': '',
+                                'Aşaması': '',
+                                'Başlangıç': '',
+                                'Bir Önceki Protokol': '',
+                                'Bitiş': '',
+                                'Değ. Gerçekleştiği Aşama': '',
+                                'Değişiklik Adı': '',
+                                'Değişiklik Gerekçesi': '',
+                                'Değişiklik No': '',
+                                'Değişiklik Sebebi': '',
+                                'Değişiklik Tarihi': '',
+                                'Etkileşimdeki Projeler': '',
+                                'Etkileşimdeki Projeler - Etki Detayı': '',
+                                'Onay Tarihi': '',
+                                'Pilot/Prod (BL)': '',
+                                'Pilot/Prod (Güncel)': '',
+                                'Proje Adı': '',
+                                'Proje Kodu': '',
+                                'Proje Sahibi Bölüm (WT)': '',
+                                'Proje Yönetim Modeli': '',
+                                'Protokol': '',
+                                'Sorumlu': '',
+                                'Talep Adı': '',
+                                'Talep Kodu': '',
+                                'Tavan Bütçe Belirleme Şekli': '',
+                                'Tavan Bütçe Marjı': '',
+                                'Teslimat': '',
+                                'Teslimat Adı': '',
+                                'Yay. Bitiş (BL)': '',
+                                'Yaygınlaşma Bitiş (Güncel)': '',
+                                'Banka Bütçesi': 0,
+                                # 'Baseline (CN)': 0,
+                                'Baseline': 0,
+                                'Değişiklik Maliyeti': 0,
+                                'Dış Firma Bütçesi': 0,
+                                'Fark (Güncel-Baseline)': 0,
+                                'Güncel': 0,
+                                'Softtech Bütçesi': 0,
+                                'Toplam Bütçe': 0,
+                                'İlk Protokol': 0}
+    return fillna_values_for_fields
+
+
+def merge_fields_for(bu_tablo, bu_liste, bu_alanlar,
+                     filtre_kolonu, filtre_değeri, liste_verileri,
+                     özel_alanlar=None):  # , özel_alan_parametre=''):
+    if özel_alanlar is None:
+        özel_alanlar = {}
+    locale.setlocale(locale.LC_ALL, '')
+    df_dmy = liste_verileri[bu_liste]
+    var_olan_alanlar = []
+    dc_merge = {}
+    for alan in bu_alanlar:
+        if alan in df_dmy.columns:
+            var_olan_alanlar.append(alan)
+        else:
+            key = bu_tablo + '_' + alan.replace(" ", "_")
+            dc_merge[key] = alan + ' kolonu bulunamadı'
+
+    bu_veri = df_dmy[df_dmy[filtre_kolonu] == filtre_değeri][var_olan_alanlar].reset_index(drop=True).copy()
+
+    if len(bu_veri) > 0:
+        for column in bu_veri.columns:
+            key = bu_tablo + '_' + column.replace(" ", "_")
+            if type(bu_veri[column].loc[0]) == str:
+                dc_merge[key] = bu_veri[column].apply(lambda x: x.partition(';#')[2] if (x.find(';#') > -1) else x).loc[
+                    0]
+            if type(bu_veri[column].loc[0]) == pd._libs.tslibs.timestamps.Timestamp:
+                dc_merge[key] = bu_veri[column].loc[0].strftime('%d.%m.%Y')
+            #             if type(bu_veri[column].loc[0]) == np.float64:
+            if 'float' in str(type(bu_veri[column].loc[0])):
+                dc_merge[key] = bu_veri[column].apply(lambda x: f'{x:n}').loc[0]
+
+            if column in özel_alanlar.keys():
+                # print(column, "için özel işlem gerekiyor : ", özel_alanlar[column])
+                if özel_alanlar[column] == 'Dokunma':
+                    dc_merge[key] = bu_veri[column].loc[0]
+                if özel_alanlar[column] == 'Yüzdeli':
+                    dc_merge[key] = f'%{100 * bu_veri[column].loc[0]:n}'
+                if özel_alanlar[column] == 'SayıYap':
+                    dc_merge[key] = f'{int(float(dc_merge[key])):n}'
+                # if özel_alanlar[column] == 'Bütçe':
+                #     dc_merge[key] = f'{bütçe_bul(column, özel_alan_parametre):n}'
+    else:
+        for column in bu_veri.columns:
+            key = bu_tablo + '_' + column.replace(" ", "_")
+            dc_merge[key] = '-'
+            # dc_merge[key] = bu_liste + ' içinde ' + filtre_kolonu + ' = ' + filtre_değeri + ' olan kayıt bulunamadı'
+
+    return dc_merge
+
+
+def table_merge_fields_for(bu_tablo, bu_veri):
+    locale.setlocale(locale.LC_ALL, '')
+    ls_dc_merge_fields = []
+    #     for satir in range(len(bu_veri)):
+    for satir in bu_veri.index:
+        dict_to_append = {}
+        for column in bu_veri.columns:
+            #             print(column, satir, type(bu_veri[column].loc[satir]), bu_veri[column].loc[satir])
+            key = bu_tablo + '_' + column.replace(" ", "_")
+            if type(bu_veri[column].loc[satir]) == pd._libs.tslibs.timestamps.Timestamp:
+                dict_to_append[key] = bu_veri[column].loc[satir].strftime('%d.%m.%Y')
+
+            # Tipi str de olsa float;#0 yazınca başka yerde değişiyor örnek: Baseline (CN) 0 <class 'str'> float;#0 DP03
+            # Ben bu mekanizmayı bilmiyorum, nasılmış bir bakmam lazım, str()'den geçirince çözümlendi DP03
+            if type(bu_veri[column].loc[satir]) == str:
+                dict_to_append[key] = bu_veri[column].apply(
+                    lambda x: str(x).partition(';#')[2] if (str(x).find(';#') > -1) else x).loc[satir]
+
+            if type(bu_veri[column].loc[satir]) == np.float64:
+                dict_to_append[key] = bu_veri[column].apply(lambda x: f'{x:n}').loc[satir]
+
+            # Yukarıdaki float ;#0 meselesinden çok daha fazla uğraştırdı... ne sen sor ne ben söyliimmm DP04
+            # DP03'de uğraştık sonuçta, hala aklım almıyor DP04
+            # float olanı str yapıp DP04
+            # sonra . sını yok edip sonra tekrar float yapıp ardından binler noktalı formatlıyoruz DP04
+            if type(bu_veri[column].loc[satir]) == float:
+                #                 dict_to_append[key] = str(bu_veri[column].loc[satir])
+                # fx = str(bu_veri[column].loc[satir])
+                # fx = float(fx.partition('.')[0])
+                # fx = f'{fx:n}'
+                fx = f'{bu_veri[column].loc[satir]:n}'
+                dict_to_append[key] = fx
+
+        ls_dc_merge_fields.append(dict_to_append)
+
+    return ls_dc_merge_fields
+
+
+def create_pdf(protokol_id: str, liste_verileri: dict, protokol: str, document, io_dir, show_me=True):
+    locale.setlocale(locale.LC_ALL, '')
+    # T01 Güncel Protokol Bilgileri ------------------------------------------------------------------------------------
+    # Protokol			Başlangıç		Bitiş		Proje Yönetim Modeli
+    dc_merge_fields = merge_fields_for(bu_tablo='T01', bu_liste='Protokol Listesi',
+                                       bu_alanlar=['Protokol', 'Başlangıç', 'Bitiş', 'Proje Adı',
+                                                   'Proje Yönetim Modeli', 'Proje Kodu', 'Bir Önceki Protokol'],
+                                       filtre_kolonu='Protokol', filtre_değeri=protokol,
+                                       liste_verileri=liste_verileri,
+                                       özel_alanlar={'Proje Kodu': 'Dokunma'})
+    protokol_proje_kodu = dc_merge_fields['T01_Proje_Kodu']
+    prev_protokol = dc_merge_fields['T01_Bir_Önceki_Protokol']
+    if show_me:
+        print('protokol_proje_kodu: ', protokol_proje_kodu, '\n',
+              'prev_protokol: ', prev_protokol, '\n',
+              'dc_merge_fields:', dc_merge_fields)
+    document.merge(**dc_merge_fields)
+
+    # T02 Güncel Bütçe Bilgileri ---------------------------------------------------------------------------------------
+    # Tavan Bütçe Belirleme Şekli	Tavan Bütçe Marjı	Softtech Bütçesi	Banka Bütçesi	Dış Firma Bütçesi	Toplam Bütçe
+    dc_merge_fields = merge_fields_for(bu_tablo='T02', bu_liste='Protokol Listesi',
+                                       bu_alanlar=['Tavan Bütçe Belirleme Şekli', 'Tavan Bütçe Marjı',
+                                                   'Softtech Bütçesi', 'Banka Bütçesi',
+                                                   'Dış Firma Bütçesi', 'Toplam Bütçe'],
+                                       özel_alanlar={'Tavan Bütçe Marjı': 'Yüzdeli'},
+                                       # özel_alanlar={'Tavan Bütçe Marjı': 'Yüzdeli', 'Toplam Bütçe': 'SayıYap'},
+                                       liste_verileri=liste_verileri,
+                                       filtre_kolonu='Protokol', filtre_değeri=protokol)
+    if show_me:
+        print('dc_merge_fields:', dc_merge_fields)
+    document.merge(**dc_merge_fields)
+
+    # T03 Proje Bilgileri ----------------------------------------------------------------------------------------------
+    # Proje Kodu	Proje Sahibi Bölüm		Ana Uygulama Kodu		Ana Uygulama Adı
+    dc_merge_fields = merge_fields_for(bu_tablo='T03', bu_liste='Projeler',
+                                       bu_alanlar=['Proje Kodu', 'Proje Adı', 'Proje Sahibi Bölüm (WT)',
+                                                   'Ana Uygulama Kodu (WT)', 'Ana Uygulama Adı (WT)'],
+                                       liste_verileri=liste_verileri,
+                                       filtre_kolonu='Proje Kodu',
+                                       filtre_değeri=protokol_proje_kodu)
+    # filtre_değeri=protokol_proje_kodu.partition(';#')[2])
+    # if show_me:
+    #     print(dc_merge_fields)
+    document.merge(**dc_merge_fields)
+
+    # T04 Ana Talep Bilgileri ------------------------------------------------------------------------------------------
+    # Talep Kodu		Talep Adı
+    dc_merge_fields = merge_fields_for(bu_tablo='T04', bu_liste='KMB Talepleri',
+                                       bu_alanlar=['Talep Kodu', 'Talep Adı',
+                                                   'Talep Sahibi Bölüm', 'Talepten Sorumlu Direktörlük'],
+                                       filtre_kolonu='Proje Kodu',
+                                       liste_verileri=liste_verileri,
+                                       filtre_değeri=protokol_proje_kodu)
+    # if show_me:
+    #     print(dc_merge_fields)
+    document.merge(**dc_merge_fields)
+
+    # T05 Birleştirilen Talep Bilgileri --------------------------------------------------------------------------------
+    # Talep Kodu		Talep Adı
+    bu_tablo = 'T05'
+    print(protokol_proje_kodu)
+    çapa = 'T05_Talep_Kodu'
+    bu_liste = 'KMB Talepleri'
+    bu_alanlar = ['Talep Kodu', 'Talep Adı', 'Ana Talep Proje Kodu (LWT)']
+    df_dmy = liste_verileri[bu_liste]
+    tablo_verisi = df_dmy[(df_dmy['Ana Talep Proje Kodu (LWT)'] == protokol_proje_kodu) &
+                          (df_dmy['Proje Kodu'] != protokol_proje_kodu)][bu_alanlar].reset_index(drop=True).copy()
+
+    # tablo_verisi = df_dmy[(df_dmy['Ana Talep Proje Kodu (LWT)'] ==
+    #                        protokol_proje_kodu.partition(';#')[2])][bu_alanlar].reset_index(drop=True).copy()
+    ls_dc_table_merge_fields = table_merge_fields_for(bu_tablo=bu_tablo, bu_veri=tablo_verisi)
+    dc_merge_fields = {çapa: ls_dc_table_merge_fields}
+    if show_me:
+        print(dc_merge_fields)
+    document.merge(**dc_merge_fields)
+
+    # T06 Bir Önceki Protokol Bilgileri --------------------------------------------------------------------------------
+    # Protokol	Onay Tarihi	Başlangıç		Bitiş	Tavan Bütçe Belirleme Şekli	Tavan Bütçe Marjı	Toplam Bütçe
+    if protokol_id in ['AD', 'DP', 'BD', 'BC']:
+        dc_merge_fields = merge_fields_for(bu_tablo='T06', bu_liste='Protokol Listesi',
+                                           bu_alanlar=['Proje Kodu', 'Proje Adı', 'Protokol',
+                                                       'Onay Tarihi', 'Başlangıç', 'Bitiş',
+                                                       'Tavan Bütçe Belirleme Şekli', 'Tavan Bütçe Marjı',
+                                                       'Toplam Bütçe'],
+                                           filtre_kolonu='Protokol',
+                                           filtre_değeri=prev_protokol,
+                                           özel_alanlar={'Tavan Bütçe Marjı': 'Yüzdeli'},
+                                           # özel_alanlar={'Tavan Bütçe Marjı': 'Yüzdeli', 'Toplam Bütçe': 'SayıYap'},
+                                           liste_verileri=liste_verileri
+                                           )
+        # if show_me:
+        #     print(dc_merge_fields)
+        document.merge(**dc_merge_fields)
+
+    # T07 Proje Hedefleri ----------------------------------------------------------------------------------------------
+    # Teslimat		Teslimat Adı		Aşaması     (bu AD için) (alttaki DP için)
+    # Teslimat	Teslimat Adı	Aşaması	Pilot/Prod (BL)	Yay. Bitiş (BL)	Pilot/Prod (Güncel)		Yaygınlaşma Bitiş (Güncel)
+    bu_tablo = 'T07'
+    çapa = 'T07_Teslimat'
+    bu_liste = 'Teslimatlar'
+    bu_alanlar = ['Teslimat', 'Teslimat Adı', 'Aşaması', 'Pilot/Prod (BL)',
+                  'Yay. Bitiş (BL)', 'Pilot/Prod (Güncel)', 'Yaygınlaşma Bitiş (Güncel)']
+    df_dmy = liste_verileri[bu_liste]
+    tablo_verisi = df_dmy[(df_dmy['Proje Kodu'] == protokol_proje_kodu) &
+                          (df_dmy['Aşaması'] != 'İptal')][bu_alanlar].reset_index(drop=True).copy()
+
+    tablo_verisi['Teslimat 0000'] = tablo_verisi['Teslimat'].apply(
+        lambda x: x.partition('-')[0].zfill(6) + '-' + x.partition('-')[2].zfill(4) if (x.find('-') > -1) else x)
+
+    # tablo_verisi.sort_values(by=['Pilot/Prod (Güncel)'], inplace=True)
+    tablo_verisi.sort_values(by=['Teslimat 0000'], inplace=True)
+    # print(tablo_verisi['Teslimat'])
+    ls_dc_table_merge_fields = table_merge_fields_for(bu_tablo, tablo_verisi)
+    dc_merge_fields = {çapa: ls_dc_table_merge_fields}
+    # if show_me:
+    #     print(dc_merge_fields)
+    document.merge(**dc_merge_fields)
+
+    # T08 Kaynak Dağılımı ----------------------------------------------------------------------------------------------
+    # Proje Kodu	Aşama Adı	Sorumlu	Baseline	Güncel		Fark(Güncel-Baseline)
+    bu_tablo = 'T08'
+    çapa = 'T08_Proje_Kodu'
+    bu_liste = 'Talep Planlanan Efor'
+    # bu_liste = 'Protokol Listesi'
+    # bu_alanlar = ['Proje Kodu', 'Aşama Adı', 'Sorumlu', 'Baseline', 'Güncel', 'Fark(Güncel-Baseline)']
+    bu_alanlar = ['Proje Kodu', 'Aşama Adı', 'Sorumlu', 'İlk Protokol',
+                  'Baseline', 'Güncel', 'Fark (Güncel-Baseline)']
+                  # 'Baseline (CN)', 'Güncel', 'Fark (Güncel-Baseline)']
+
+    df_dmy = liste_verileri[bu_liste]
+
+    olan_alanlar = list(set(df_dmy.columns).intersection(set(bu_alanlar)))
+    eksik_alanlar = list(set(bu_alanlar).difference(set(df_dmy.columns)))
+    # Pandas uyarısından kurtulmak için list kullandık
+
+    tablo_verisi = df_dmy[(df_dmy['Proje Kodu'] == protokol_proje_kodu) &
+                          #20221104 Durumu sabit olanlar da eklendi_CE_SU (df_dmy['Durumu'] == 'Güncel') &
+                          (df_dmy['FilterValue (CN)'] > 0)
+        # (df_dmy['FilterValue (CN)'] > 'float;#0')
+                          ][olan_alanlar].reset_index(drop=True).copy()
+
+    if len(tablo_verisi) == 0:
+        tablo_verisi = df_dmy[(df_dmy['Proje Kodu'] == protokol_proje_kodu) &
+                              (df_dmy['Durumu'] == 'Sabit') &
+                              (df_dmy['FilterValue (CN)'] > 0)
+            # (df_dmy['FilterValue (CN)'] > 'float;#0')
+                              ][olan_alanlar].reset_index(drop=True).copy()
+        warnings.warn('durumu GÜNCEL olan yok SABİT alıyoruz (MEVCUT PDF yeniden üretiliyor??)')
+
+    tablo_verisi[list(eksik_alanlar)] = 'Bu alan listede bulunamadı'
+    # tablo_verisi['Sorumlu'] = tablo_verisi['Sorumlu'].apply(lambda x: str(x).partition(';#')[2]
+    #                                                         if (str(x).find(';#') > -1) else x)
+    #SU_20221129 Tekrarlanan 'Proje Kodu','Aşama Adı','Sorumlu' kolonları toplandı
+    #tablo_verisi = tablo_verisi.groupby(['Proje Kodu','Aşama Adı','Sorumlu']).agg({'İlk Protokol':['sum'],'Baseline':['sum'],'Güncel':['sum'],'Fark (Güncel-Baseline)':['sum']}).reset_index()
+    #tablo_verisi.columns = ['Proje Kodu','Aşama Adı','Sorumlu','İlk Protokol','Baseline','Güncel','Fark (Güncel-Baseline)']
+    #SU_20221129
+    tablo_verisi.sort_values(by=['Sorumlu', 'Aşama Adı', 'Güncel'], inplace=True)
+
+    ls_dc_table_merge_fields = table_merge_fields_for(bu_tablo, tablo_verisi)
+
+    dc_merge_fields = {çapa: ls_dc_table_merge_fields}
+    if show_me:
+        print('Merge fields\n', dc_merge_fields)
+    document.merge(**dc_merge_fields)
+
+    # tablo_verisi['Baseline (CN)'] = tablo_verisi['Baseline (CN)'].apply(lambda x: float(str(x).partition(';#')[2])
+    # if (str(x).find(';#') > -1) else x)
+    # tablo_verisi['Güncel'] = tablo_verisi['Güncel'].apply(lambda x: float(str(x).partition(';#')[2])
+    # if (str(x).find(';#') > -1) else x)
+    # tablo_verisi['Fark (Güncel-Baseline)'] = tablo_verisi['Fark (Güncel-Baseline)']. \
+    #     apply(lambda x: float(str(x).partition(';#')[2]) if (str(x).find(';#') > -1) else x)
+    # tablo_verisi['İlk Protokol'] = tablo_verisi['İlk Protokol'].apply(lambda x: float(str(x).partition(';#')[2])
+    # if (str(x).find(';#') > -1) else x)
+
+    
+    # dc_merge_dmy = {'T08_Baseline_Total': f"{tablo_verisi['Baseline (CN)'].sum():n}",
+    dc_merge_dmy = {'T08_İlk_Protokol_Total': f"{tablo_verisi['İlk Protokol'].sum():n}",
+                    'T08_Baseline_Total': f"{tablo_verisi['Baseline'].sum():n}",
+                    'T08_Güncel_Total': f"{tablo_verisi['Güncel'].sum():n}",
+                    #'T08_Fark_Total': f"{tablo_verisi['Fark (Güncel-Baseline)'].sum():n}"}
+                    'T08_Fark_Total': f"{int(round(tablo_verisi['Fark (Güncel-Baseline)'].sum(), 0)):n}"}
+
+    ls_dc_table_merge_fields = [dc_merge_dmy]
+    # çapa = 'T08_Baseline_Total'
+    çapa = 'T08_İlk_Protokol_Total'
+    dc_merge_fields = {çapa: ls_dc_table_merge_fields}
+    print('Merge fields\n', dc_merge_fields)
+    document.merge(**dc_merge_fields)
+
+    # T09 Etkileşimdeki Projeler ---------------------------------------------------------------------------------------
+    # Etkileşimdeki Projeler	Etkileşimdeki Projeler - Etki Detayı
+    if protokol_id in ['AD', 'DP', 'BD', 'BC']:
+        bu_tablo = 'T09'
+        çapa = 'T09_Etkileşimdeki_Projeler'
+        bu_liste = 'Protokol Listesi'
+        bu_alanlar = ['Etkileşimdeki Projeler', 'Etkileşimdeki Projeler - Etki Detayı']
+
+        df_dmy = liste_verileri[bu_liste]
+
+        olan_alanlar = list(set(df_dmy.columns).intersection(set(bu_alanlar)))
+        eksik_alanlar = list(set(bu_alanlar).difference(set(df_dmy.columns)))
+
+        tablo_verisi = df_dmy[(df_dmy['Protokol'] == protokol)][olan_alanlar]
+        tablo_verisi[list(eksik_alanlar)] = 'Bu alan listede bulunamadı'
+
+        ls_dc_table_merge_fields = table_merge_fields_for(bu_tablo, tablo_verisi)
+
+        dc_merge_fields = {çapa: ls_dc_table_merge_fields}
+        # if show_me:
+        #     print(dc_merge_fields)
+        document.merge(**dc_merge_fields)
+
+    # T10 Değişiklik Sebebi --------------------------------------------------------------------------------------------
+    # Değişiklik No	Değişiklik Adı	Değişiklik Tarihi	Değişiklik Maliyeti	Değ. Gerçekleştiği Aşama	Değişiklik Sebebi
+    if protokol_id in ['AD', 'DP', 'BD', 'BC']:
+        dc_merge_fields = merge_fields_for(bu_tablo='T10', bu_liste='CR Listesi',
+                                           bu_alanlar=['Değişiklik No', 'Değişiklik Adı', 'Değişiklik Tarihi',
+                                                       'Değişiklik Maliyeti', 'Değ. Gerçekleştiği Aşama',
+                                                       'Değişiklik Sebebi', 'Değişiklik Gerekçesi'],
+                                           filtre_kolonu='Protokol',
+                                           filtre_değeri=protokol,
+                                           # özel_alanlar={'Değişiklik Maliyeti': 'SayıYap'},
+                                           liste_verileri=liste_verileri
+                                           )
+        # if show_me:
+        #     print(dc_merge_fields)
+        document.merge(**dc_merge_fields)
+
+    # -------------------------------------------------------------------------------------------------------------------
+    damga = bu_zaman()
+
+    # yol = "c:\ProtokolPDF\\"
+    yol = io_dir
+    docx_name = yol + r'\docx\\' + protokol + '_' + damga + '.docx'
+    pdf_name = yol + r'\PDF\Softtech-' + protokol + '_' + damga + '.pdf'
+    
+    #20250128 margin reset
+    document.top_margin = Cm(1.5)
+    document.bottom_margin = Cm(1.5)
+    document.left_margin = Cm(1.5)
+    document.right_margin = Cm(1.5)
+        
+    document.write(docx_name)
+    
+    document.close()
+    pythoncom.CoInitialize()
+    document.close()
+    print('WORD dokümanı oluşturuldu : \n', docx_name)
+    convert(docx_name, pdf_name)
+    print('PDF e dönüştürüldü')
+
+    # pdf_name = protokol + '_' + damga + '_2.pdf'
+    # convert(docx_name, pdf_name)
+    return pdf_name
+
+
+def protokol_pdf(protokol_adı, veri_nereden, io_dir, **_yukle=False, show_me=True):
+    zaman_damga = bu_zaman()
+    locale.setlocale(locale.LC_ALL, '')
+    print('\nŞimdi BAŞLADIK', zaman_damga)
+    print(protokol_adı)
+    print('********************************************************************************')
+
+    protokol_id, şablon_adı = protokol_çöz(protokol_adı)
+    print(protokol_id, şablon_adı)
+    merge_şablon = MailMerge(io_dir + r'\Şablonlar\\' + şablon_adı)
+    #merge_şablon = MailMerge(io_dir + r'\Şablonlar\\' + şablon_adı)
+
+    if show_me:
+        merge_fields = list(merge_şablon.get_merge_fields())
+        merge_fields.sort()
+        print('birleştirme alanları:\n', merge_fields)
+
+    ls_istenen_listeler = ['Protokol Listesi', 'Projeler', 'Talep Planlanan Efor',
+                           'KMB Talepleri', 'Teslimatlar', 'CR Listesi']
+
+    dc_fillna_values_for_fields = set_fillna_values_for_fields()
+    dc_df_sp_liste_verileri = {}
+    dc_df_tertip = {}
+    if veri_nereden == 'siteden':
+        dc_ls_istenen_alanlar = gereken_alanlar()
+        bu_adres, bu_user, bu_password = site_bilgilerini_al()
+        sp_sitemiz = Site(bu_adres, auth=HttpNtlmAuth(bu_user, bu_password))
+        dc_df_sp_liste_verileri = sp_den_liste_verilerini_al(sp_sitesi=sp_sitemiz,
+                                                             istenen_listeler=ls_istenen_listeler,
+                                                             istenen_alanlar=dc_ls_istenen_alanlar,
+                                                             show_me=show_me)
+
+        # =======================================================================
+        # EKLEMENİZ GEREKEN YER TAM OLARAK BURASI:
+        # =======================================================================
+        if 'CR Listesi' in dc_df_sp_liste_verileri:
+            # Sadece CR Listesi tablosunu alıyoruz
+            cr_df = dc_df_sp_liste_verileri['CR Listesi']
+            
+            # Maliyet sütununu sayıya çevirip virgülden sonra 2 basamağa yuvarlıyoruz
+            import pandas as pd
+            cr_df['Değişiklik Maliyeti'] = pd.to_numeric(cr_df['Değişiklik Maliyeti'], errors='coerce').round(2)
+            
+            # Güncellenmiş tabloyu tekrar sözlüğe geri yüklüyoruz
+            dc_df_sp_liste_verileri['CR Listesi'] = cr_df
+
+        for liste in ls_istenen_listeler:
+            dc_df_sp_liste_verileri[liste].to_pickle(io_dir + r'\Pickles\\' + liste + '.pickle')
+            dc_df_sp_liste_verileri[liste].fillna(dc_fillna_values_for_fields)
+            veri_tertip(dc_df_sp_liste_verileri[liste])
+            dc_df_tertip[liste] = veri_tertip(dc_df_sp_liste_verileri[liste])
+
+    if veri_nereden == 'pickledan':
+        for liste in ls_istenen_listeler:
+            dc_df_sp_liste_verileri[liste] = pd.read_pickle(io_dir + r'\Pickles\\' + liste + '.pickle')
+            dc_df_sp_liste_verileri[liste].fillna(dc_fillna_values_for_fields)
+            dc_df_tertip[liste] = veri_tertip(dc_df_sp_liste_verileri[liste])
+
+    if len(dc_df_sp_liste_verileri) == 0:
+        raise ErrVeriYok(' Elde Veri Yok devam edemiyoruz')
+
+    pythoncom.CoInitialize()
+    # print(xl)
+    pdf_name = create_pdf(protokol_id=protokol_id, liste_verileri=dc_df_tertip,
+                          protokol=protokol_adı, document=merge_şablon, io_dir=io_dir, show_me=show_me)
+    # pdf_name = create_pdf(protokol_id=protokol_id, liste_verileri=dc_df_sp_liste_verileri,
+    #                       protokol=protokol_adı, document=merge_şablon, io_dir=io_dir, show_me=show_me)
+    print(pdf_name)
+    if **_yukle:
+        bu_adres, bu_user, bu_password = site_bilgilerini_al()
+        sp_sitemiz = Site(bu_adres, auth=HttpNtlmAuth(bu_user, bu_password), version=Version.v365)
+        # print(pdf_name, '\n', sp_sitemiz)
+        folder = sp_sitemiz.Folder('ProtokolKutuphanesi')
+        # print('\n', folder)
+        with open(pdf_name, mode='rb') as file:
+            file_content = file.read()
+
+        pdf_name_** = 'Softtech-' + protokol_adı + '.pdf'
+        # pdf_name_** = 'Softtech-' + protokol_adı.replace('.', '_') + '.pdf'
+        # pdf_name_** = 'Softtech-' + protokol_adı + '_' + zaman_damga + '.pdf'
+        # print('\n', pdf_name_**)
+        try:
+            folder.upload_file(file_content, pdf_name_**)
+            print(pdf_name_**, '-->', folder.folder_name, "'e yüklendi")
+        except Exception as e:
+            print(e.__class__)
+            return -1
+    return 0
